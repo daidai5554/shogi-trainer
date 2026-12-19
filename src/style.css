@@ -417,3 +417,14 @@ h3 { font-size: 0.95rem; margin: 14px 0 4px; }
 .back-bar:empty { display: none; }
 .back-bar { margin: 4px 0 2px; }
 .link-btn { background: none; border: none; padding: 6px 0; color: var(--accent); font: inherit; font-size: 0.9rem; cursor: pointer; }
+
+/* タダ(駒損)・時間の使い方 */
+.hang-note { color: var(--bad); }
+.bar-label.wide { width: 11em; flex: none; font-size: 0.82rem; }
+.time-graph { margin: 8px 0 4px; }
+.time-graph svg { width: 100%; height: 70px; display: block; background: var(--bg); border-radius: 8px; }
+.time-graph .tcurve { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.time-graph .tguide { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
+.time-graph .tmark.ok { fill: var(--good); }
+.time-graph .tmark.ng { fill: var(--bad); }
+.time-graph .graph-label { display: flex; justify-content: space-between; font-size: 0.72rem; color: var(--muted); margin-top: 2px; }

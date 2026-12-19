@@ -10,6 +10,8 @@ import { negate, scoreText, winRate } from "../score";
 import { PHASE_JA } from "../stats";
 import type { Game, MoveVerdict, Score } from "../types";
 import { askClaude } from "../explain";
+import { hangText } from "../hang";
+import { timeComment, timeUse } from "../timeuse";
 import { playHref } from "./play";
 import { confirmDialog, fmtSec, h, pct, toast } from "../ui";
 import { RESULT_JA, SOURCE_JA, opponentOf } from "./common";
@@ -31,12 +33,13 @@ export async function gameView(root: HTMLElement, args: string[]) {
   const header = h("div", { class: "game-header" });
   const graph = h("div", { class: "graph" });
   const points = h("details", { class: "card points" });
+  const timeBox = h("details", { class: "card points" });
   const boardView = new BoardView(record.position);
   const controls = h("div", { class: "controls" });
   const info = h("div", { class: "card info" });
   const moveList = h("div", { class: "move-list" });
   const actions = h("div", { class: "card actions" });
-  root.append(header, graph, points, boardView.el, controls, info, h("h2", {}, "指し手"), moveList, actions);
+  root.append(header, graph, points, timeBox, boardView.el, controls, info, h("h2", {}, "指し手"), moveList, actions);
 
   const total = () => game!.usiMoves.length;
   const verdictOf = (p: number): MoveVerdict | undefined => game!.verdicts?.find((v) => v.ply === p);
@@ -104,17 +107,72 @@ export async function gameView(root: HTMLElement, args: string[]) {
     const count = (side: "me" | "opp", k: string) => g.verdicts!.filter((v) => (v.side === g.mySide) === (side === "me") && v.kind === k).length;
     const mine = g.verdicts.filter((v) => v.side === g.mySide);
     const avg = mine.length ? mine.reduce((a, v) => a + v.lossWin, 0) / mine.length : 0;
+    const hangs = mine.filter((v) => v.hang);
     const top = [...g.verdicts].filter((v) => v.lossWin >= 0.15).sort((a, b) => b.lossWin - a.lossWin).slice(0, 3).sort((a, b) => a.ply - b.ply);
     points.replaceChildren(
       h("summary", { class: "small" },
-        h("b", {}, "この対局のポイント"), `　あなた 悪手${count("me", "blunder")}・疑問手${count("me", "mistake")}`),
+        h("b", {}, "この対局のポイント"), `　あなた 悪手${count("me", "blunder")}・疑問手${count("me", "mistake")}`,
+        hangs.length ? h("span", { class: "bad" }, `・タダ${hangs.filter((v) => !v.hang!.repeat).length}`) : ""),
       h("div", { class: "small", style: "margin-top:6px" },
         `1手あたりの損失 ${(avg * 100).toFixed(1)}%　`,
         h("span", { class: "muted" }, `相手 悪手${count("opp", "blunder")}・疑問手${count("opp", "mistake")}`)),
       ...(top.length ? [h("div", { class: "small muted", style: "margin-top:6px" }, "勝負の分かれ目（タップで移動）")] : []),
       ...top.map((v) => h("button", { class: "list-btn small", onclick: () => goto(v.ply) },
         `${v.ply}手目 ${record.moves[v.ply]?.displayText ?? ""}（${v.side === g.mySide ? "あなた" : "相手"}）勝率 −${pct(v.lossWin)}`,
-        v.allowedMate ? "・頓死" : v.missedMate ? "・詰み逃し" : "")),
+        v.allowedMate ? "・頓死" : v.missedMate ? "・詰み逃し" : v.hang ? "・タダ" : "")),
+      ...(hangs.length ? [h("div", { class: "small muted", style: "margin-top:6px" }, "駒をタダで取られた手（タップで移動）")] : []),
+      ...hangs.map((v) => h("button", { class: "list-btn small", onclick: () => goto(v.ply) },
+        `${v.ply}手目 ${record.moves[v.ply]?.displayText ?? ""}　`, h("span", { class: "muted" }, v.hang!.repeat ? "（同じ狙いを続けて見落とし）" : hangText(v.hang!)))),
+    );
+  }
+
+  /** 時間の使い方(切れ負け): 40手目・80手目の残り時間を目安と比べる */
+  function drawTime() {
+    const g = game!;
+    const t = timeUse(g, record);
+    if (!t) { timeBox.replaceChildren(); timeBox.hidden = true; return; }
+    timeBox.hidden = false;
+    const n = Math.max(1, total());
+    const W = 360, H = 70;
+    const x = (p: number) => ((p / n) * W).toFixed(1);
+    const y = (ms: number) => (H - (ms / t.limitMs) * H).toFixed(1);
+    const line = [`0,${y(t.limitMs)}`, ...t.curve.map((c) => `${x(c.ply)},${y(c.remainingMs)}`)].join(" ");
+    // 目安の線: 開始 → 40手目 → 80手目 (対局の手数まで)
+    const guide: [number, number][] = [[0, t.limitMs], [40, t.limitMs * 0.8], [80, t.limitMs * 0.3]];
+    const gpts: string[] = [];
+    for (let i = 0; i < guide.length; i++) {
+      const [p, ms] = guide[i];
+      if (p <= n) { gpts.push(`${x(p)},${y(ms)}`); continue; }
+      const [p0, ms0] = guide[i - 1];
+      gpts.push(`${x(n)},${y(ms0 + ((ms - ms0) * (n - p0)) / (p - p0))}`);
+      break;
+    }
+    const dots = t.marks.map((m) => `<circle cx="${x(m.ply)}" cy="${y(m.remainingMs)}" r="4" class="tmark ${m.ok ? "ok" : "ng"}"/>`).join("");
+    const svg = h("div", { class: "time-graph" });
+    svg.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+      <polyline class="tguide" points="${gpts.join(" ")}"/>
+      <polyline class="tcurve" points="${line}"/>${dots}</svg>
+      <div class="graph-label"><span>あなたの残り時間（点線=目安）</span><span>終局時 ${fmtSec(t.finalRemainingMs)}</span></div>`;
+    const c = timeComment(t, g);
+    timeBox.replaceChildren(
+      h("summary", { class: "small" },
+        h("b", {}, "時間の使い方"), "　",
+        ...(t.marks.length
+          ? t.marks.map((m) => h("span", { class: m.ok ? "good" : "bad" }, `${m.ply}手目 ${fmtSec(m.remainingMs)}${m.ok ? "◯" : "△"}　`))
+          : [h("span", { class: "muted" }, `終局時 残り${fmtSec(t.finalRemainingMs)}`)])),
+      svg,
+      ...t.marks.map((m) => h("div", { class: "kv" },
+        h("span", {}, `${m.ply}手目の残り`, h("span", { class: "muted" }, `（目安 ${fmtSec(m.targetMs)}以上）`)),
+        h("b", { class: m.ok ? "good" : "bad" }, fmtSec(m.remainingMs)))),
+      h("div", { class: `small ${c.good ? "good" : ""}`, style: "margin-top:6px" }, c.text),
+      ...(t.longest.length ? [h("div", { class: "small muted", style: "margin-top:6px" }, "長く考えた手（タップで移動）")] : []),
+      ...t.longest.map((m) => {
+        const v = verdictOf(m.ply);
+        const bad = v?.kind === "blunder" || v?.kind === "mistake";
+        return h("button", { class: "list-btn small", onclick: () => goto(m.ply) },
+          `${m.ply}手目 ${record.moves[m.ply]?.displayText ?? ""}（${fmtSec(m.elapsedMs)}）`,
+          v ? h("span", { class: bad ? "bad" : "muted" }, bad ? `　${KIND_JA[v.kind as "blunder" | "mistake"]}` : "　問題なし") : "");
+      }),
     );
   }
 
@@ -241,7 +299,7 @@ export async function gameView(root: HTMLElement, args: string[]) {
         bestPv: pv, bestScore,
         phase: v.phase, opening: g.strategy?.label,
         myRating: g.mySide === "black" ? g.blackRating : g.whiteRating,
-        missedMate: v.missedMate, allowedMate: v.allowedMate,
+        missedMate: v.missedMate, allowedMate: v.allowedMate, hang: v.hang,
         // 相手の悪手なら、自分がどう咎めるべきだったかも聞く
         punishPv: !mine && after ? after.pv : undefined,
         punishScore: !mine && after ? after.score : undefined,
@@ -278,8 +336,10 @@ export async function gameView(root: HTMLElement, args: string[]) {
         mine ? h("span", { class: "tag mine" }, "あなた") : h("span", { class: "tag" }, "相手"),
         v?.kind ? h("span", { class: `tag ${v.kind}` }, `${KIND_JA[v.kind]} ${MARK[v.kind]}`) : "",
         v?.missedMate ? h("span", { class: "tag blunder" }, "詰み逃し") : "",
-        v?.allowedMate ? h("span", { class: "tag blunder" }, "頓死") : "");
+        v?.allowedMate ? h("span", { class: "tag blunder" }, "頓死") : "",
+        v?.hang ? h("span", { class: "tag blunder" }, "タダ") : "");
       parts.push(title);
+      if (v?.hang) parts.push(h("div", { class: "small hang-note" }, hangText(v.hang)));
       if (v) {
         parts.push(h("div", { class: "small muted" },
           `${PHASE_JA[v.phase]}・考慮${fmtSec(v.elapsedMs)}`,
@@ -389,7 +449,7 @@ export async function gameView(root: HTMLElement, args: string[]) {
   }
 
   function drawAll(full = true) {
-    if (full) { drawHeader(); drawActions(); drawPoints(); }
+    if (full) { drawHeader(); drawActions(); drawPoints(); drawTime(); }
     drawGraph();
     drawBoard();
     drawControls();

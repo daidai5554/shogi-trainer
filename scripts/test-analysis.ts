@@ -4,6 +4,8 @@ import { createRequire } from "module";
 import { importGame } from "../src/kifu";
 import { analyzeGame, buildExtraTsume, buildProblems, buildPunish, buildTsume, usiToJapanese, type SearchFn } from "../src/analysis";
 import { parseInfo } from "../src/engine";
+import { hangText } from "../src/hang";
+import { timeComment, timeUse } from "../src/timeuse";
 import { scoreText } from "../src/score";
 import type { PVLine } from "../src/types";
 
@@ -45,8 +47,10 @@ for (const v of game.verdicts!) {
   if (!v.kind && !v.missedMate && !v.allowedMate) continue;
   const a = game.analysis[v.ply - 1]!;
   const st = a.style ? ` 振り飛車での最善=${a.style.pv[0]} ${scoreText(a.style.score)}` : "";
-  console.log(`${v.ply}${v.side === game.mySide ? "(自)" : "(相)"} ${v.usi} ${v.kind ? marks[v.kind] : ""} loss=${(v.lossWin * 100).toFixed(0)}% ${v.phase} best=${a.lines[0].pv[0]} ${scoreText(a.lines[0].score)}${v.missedMate ? " 詰み逃し" : ""}${v.allowedMate ? " 頓死" : ""} 残${v.remainingMs != null ? Math.round(v.remainingMs / 1000) + "s" : "-"} 考${v.elapsedMs / 1000}s${st}`);
+  console.log(`${v.ply}${v.side === game.mySide ? "(自)" : "(相)"} ${v.usi} ${v.kind ? marks[v.kind] : ""} loss=${(v.lossWin * 100).toFixed(0)}% ${v.phase} best=${a.lines[0].pv[0]} ${scoreText(a.lines[0].score)}${v.missedMate ? " 詰み逃し" : ""}${v.allowedMate ? " 頓死" : ""}${v.hang ? ` タダ[${hangText(v.hang)}]` : ""} 残${v.remainingMs != null ? Math.round(v.remainingMs / 1000) + "s" : "-"} 考${v.elapsedMs / 1000}s${st}`);
 }
+const tu = timeUse(game);
+if (tu) console.log("時間", tu.marks.map((m) => `${m.ply}手目 残${Math.round(m.remainingMs / 1000)}s(目安${m.targetMs / 1000}s)${m.ok ? "◯" : "△"}`).join(" "), `終局時${Math.round(tu.finalRemainingMs / 1000)}s`, tu.longest.map((m) => `${m.ply}:${m.elapsedMs / 1000}s`).join(","), timeComment(tu, game).text);
 const probs = await buildProblems(game, search, nodes, new Map());
 for (const p of probs) console.log("問題", p.ply, p.tags.join(","), "正解:", usiToJapanese(p.sfen, p.answers.slice(0, 1)).join(), "候補", p.answers.length, "読み:", usiToJapanese(p.sfen, p.bestPv, 6).join(" "));
 const ts = await buildTsume(game, search, new Map());

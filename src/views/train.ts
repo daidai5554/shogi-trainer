@@ -5,6 +5,7 @@ import { BoardView, type Arrow } from "../board";
 import * as db from "../db";
 import { engine } from "../engine";
 import { askClaude } from "../explain";
+import { hangText } from "../hang";
 import { hasLegalMove } from "../kifu";
 import { negate, scoreText, winRate } from "../score";
 import { buildSessionItems, summarize, type SessionItem } from "../session";
@@ -17,7 +18,7 @@ import { fmtDate, h } from "../ui";
 import { emptyState } from "./common";
 
 const THEME_SIZE = 10;
-const TAG_JA = { blunder: "悪手", mistake: "疑問手", missedMate: "詰み逃し", allowedMate: "頓死" } as const;
+const TAG_JA = { blunder: "悪手", mistake: "疑問手", missedMate: "詰み逃し", allowedMate: "頓死", hang: "タダ" } as const;
 export const KIND_JA: { [k in ProblemKind]: string } = { book: "定跡確認", mistake: "悪手の復習", punish: "咎める", tsume: "詰将棋" };
 
 function filterLabel(q: URLSearchParams): string {
@@ -208,7 +209,8 @@ export async function trainView(root: HTMLElement, _args: string[], q: URLSearch
       : kind === "punish" ? "相手が悪手を指した直後です。咎める手を指してください。"
       : p.tags.includes("missedMate") ? "詰みがあります。正しい手を指してください。"
         : p.tags.includes("allowedMate") ? "実戦はここで頓死しました。安全な手を指してください。"
-          : "実戦ではここで形勢を損ねました。最善手を指してください。";
+          : p.tags.includes("hang") ? "実戦ではここで駒をタダで取られました。相手の狙いを確かめて、駒を損しない最善手を指してください。"
+            : "実戦ではここで形勢を損ねました。最善手を指してください。";
     const { game, tags, source, promptEl } = await header(p, prompt);
     const names = { flipped: p.side === "white", blackName: game?.black, whiteName: game?.white };
     const board = new BoardView(record.position, { ...names, interactive: { color, onMove: (m) => void onMove(m) } });
@@ -247,6 +249,7 @@ export async function trainView(root: HTMLElement, _args: string[], q: URLSearch
           p.answers.length > 1 ? h("span", { class: "muted" }, `　ほかに ${p.answers.filter((a) => a !== best).map((a) => ja([a])[0]).join("・")} も可`) : ""),
         h("div", {}, h("span", { class: "label played" }, "実戦"), ` ${ja([p.playedUsi])[0]}`,
           p.playedScore ? `（評価 ${scoreText(p.playedScore)}、勝率 −${Math.round(p.lossWin * 100)}%）` : ""),
+        p.hang ? h("div", { class: "small hang-note" }, h("b", {}, "タダ: "), hangText(p.hang)) : "",
         refute.length ? h("div", { class: "small refute" }, "実戦の手だと → ", h("b", {}, usiToJapanese(p.sfen, [p.playedUsi, ...refute]).slice(1).join(" ")), h("span", { class: "muted" }, "（相手の好手）")) : "",
         h("div", { class: "pv-moves small" }, "正解の読み筋: " + ja(p.bestPv, 12).join(" ")),
         h("button", {
@@ -256,7 +259,7 @@ export async function trainView(root: HTMLElement, _args: string[], q: URLSearch
             bestPv: p.bestPv, bestScore: p.bestScore, alternatives: p.answers,
             phase: p.phase, opening: p.opening,
             myRating: game ? (p.side === "black" ? game.blackRating : game.whiteRating) : undefined,
-            missedMate: p.tags.includes("missedMate"), allowedMate: p.tags.includes("allowedMate"),
+            missedMate: p.tags.includes("missedMate"), allowedMate: p.tags.includes("allowedMate"), hang: p.hang,
             yourUsi: yourLine ? played! : undefined, yourScore: yourLine?.score, yourPv: yourLine?.pv,
           }),
         }, "💬 Claudeに解説してもらう"),
@@ -514,6 +517,7 @@ function themeMenu(all: Problem[]): HTMLElement {
       item("詰将棋", "kind=tsume", count((p) => problemKind(p) === "tsume")),
       item("中盤", "phase=middle", count((p) => problemKind(p) === "mistake" && p.phase === "middle")),
       item("終盤", "phase=end", count((p) => problemKind(p) === "mistake" && p.phase === "end")),
+      item("タダ（駒損）", "tag=hang", count((p) => p.tags.includes("hang"))),
       item("詰み逃し", "tag=missedMate", count((p) => p.tags.includes("missedMate"))),
       item("頓死", "tag=allowedMate", count((p) => p.tags.includes("allowedMate"))),
       ...[...new Set(all.map((p) => p.opening).filter(Boolean))].map((o) => item(o, `opening=${encodeURIComponent(o)}`, count((p) => p.opening === o))),

@@ -26,6 +26,17 @@ export interface PlyAnalysis {
 
 export type MistakeKind = "blunder" | "mistake" | "dubious";
 
+/** タダ(駒のただ取られ・駒損)の内容 */
+export interface Hang {
+  /** moved: 取られる所に動かした・打った / ignored: 取られる状態を放置 / exposed: 自分の手で守りが外れた / tactic: 両取りなど(次の次で取られる) */
+  cause: "moved" | "ignored" | "exposed" | "tactic";
+  piece: string; // 取られた駒の名前(銀・飛 など)
+  square: string; // その駒のマス(５五 など)
+  loss: number; // 駒損の大きさ(歩=1・香=3・桂=4・銀=5・金=6・角=8・飛=10)
+  drop: boolean; // 打った駒を取られた
+  repeat?: boolean; // 前の自分の手でも同じ駒への同じ狙いを見落としていた(回数には数えない)
+}
+
 export interface MoveVerdict {
   ply: number;
   side: Side;
@@ -34,6 +45,8 @@ export interface MoveVerdict {
   kind: MistakeKind | null;
   missedMate: boolean; // 詰みがあったのに逃した
   allowedMate: boolean; // 相手に詰みを与えた(頓死)
+  /** 悪手・疑問手で駒をタダで取られた(駒損した)とき。古いデータには無い(undefined=未判定) */
+  hang?: Hang | null;
   phase: Phase;
   elapsedMs: number;
   remainingMs: number | null;
@@ -74,7 +87,7 @@ export interface Game {
   styleVersion?: number; // 振り飛車の範囲での最善(style)を調べたときの判定の版
 }
 
-export type ProblemTag = "blunder" | "mistake" | "missedMate" | "allowedMate";
+export type ProblemTag = "blunder" | "mistake" | "missedMate" | "allowedMate" | "hang";
 
 /** mistake: 自分の悪手 / book: 序盤(定跡)の確認 / tsume: 実戦の詰み局面 / punish: 相手の悪手を咎める */
 export type ProblemKind = "mistake" | "book" | "tsume" | "punish";
@@ -84,6 +97,7 @@ export interface Problem {
   kind?: ProblemKind; // 古いデータには無い → problemKind() で判定
   mateLen?: number; // 詰将棋の手数
   note?: string; // 問題の補足(実戦型詰将棋で駒を移した場合など)
+  hang?: Hang; // 実戦でタダで取られた(駒損した)内容
   gameId: string;
   ply: number;
   sfen: string; // 出題局面

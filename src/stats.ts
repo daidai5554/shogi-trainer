@@ -1,6 +1,9 @@
 // 成績と弱点の集計。
+import { HANG_CAUSE_JA } from "./hang";
 import { isMastered } from "./srs";
-import type { Game, Phase, Problem } from "./types";
+import { timeSummary, type TimeSummary } from "./timeuse";
+import type { Game, Hang, Phase, Problem } from "./types";
+import { fmtSec } from "./ui";
 
 export interface Record3 { games: number; wins: number; losses: number }
 
@@ -22,6 +25,51 @@ export interface Stats {
   mastered: number;
   due: number;
   accuracy: number | null; // 直近の正答率
+  hang: HangSummary;
+  time: TimeSummary | null;
+}
+
+/** タダ(駒のただ取られ・駒損)の集計。判定済みの対局だけを数える */
+export interface HangSummary {
+  games: number; // 判定済みの対局
+  count: number; // タダの回数
+  gamesWithHang: number;
+  fast: number; // 2秒以内に指したタダ
+  byCause: { [c in Hang["cause"]]: number };
+  lost: number; // 負けた対局
+  lostWithHang: number; // そのうちタダがあった対局
+  /** 新しい順の10局ごと: タダが無かった対局の数 */
+  recent: { n: number; clean: number } | null;
+  before: { n: number; clean: number } | null;
+}
+
+/** その対局での自分のタダの回数(未判定なら null) */
+export function hangCount(g: Game): number | null {
+  if (!g.verdicts?.length || g.verdicts.every((v) => v.hang === undefined)) return null;
+  return g.verdicts.filter((v) => v.side === g.mySide && v.hang && !v.hang.repeat).length;
+}
+
+export function hangSummary(games: Game[]): HangSummary {
+  const s: HangSummary = {
+    games: 0, count: 0, gamesWithHang: 0, fast: 0, byCause: { moved: 0, ignored: 0, exposed: 0, tactic: 0 },
+    lost: 0, lostWithHang: 0, recent: null, before: null,
+  };
+  const judged = games.filter((g) => hangCount(g) != null).sort((a, b) => b.playedAt - a.playedAt);
+  for (const g of judged) {
+    const mine = g.verdicts!.filter((v) => v.side === g.mySide && v.hang && !v.hang.repeat);
+    s.games++;
+    s.count += mine.length;
+    if (mine.length) s.gamesWithHang++;
+    if (g.result === "lose") { s.lost++; if (mine.length) s.lostWithHang++; }
+    for (const v of mine) {
+      s.byCause[v.hang!.cause]++;
+      if (v.elapsedMs <= 2000) s.fast++;
+    }
+  }
+  const block = (gs: Game[]) => (gs.length ? { n: gs.length, clean: gs.filter((g) => hangCount(g) === 0).length } : null);
+  s.recent = block(judged.slice(0, 10));
+  s.before = block(judged.slice(10, 20));
+  return s;
 }
 
 function rec(): Record3 { return { games: 0, wins: 0, losses: 0 }; }
@@ -44,6 +92,7 @@ export function computeStats(games: Game[], problems: Problem[], now = Date.now(
     avgLossByPhase: { opening: 0, middle: 0, end: 0 },
     problems: problems.length, mastered: problems.filter(isMastered).length,
     due: problems.filter((p) => p.due <= now).length, accuracy: null,
+    hang: hangSummary(games), time: timeSummary(games),
   };
   const labels = new Map<string, { rec: Record3; mistakes: number; analyzed: number }>();
   const lossSum = { opening: 0, middle: 0, end: 0 };
@@ -147,6 +196,51 @@ export function findWeaknesses(s: Stats): Weakness[] {
         train: `phase=${worst}`,
         severity: s.mistakesByPhase[worst] * 1.5,
       });
+    }
+    // タダ(駒損)
+    const hg = s.hang;
+    if (hg.games >= 3 && hg.count / hg.games >= 0.4) {
+      const top = (Object.keys(hg.byCause) as Hang["cause"][]).sort((a, b) => hg.byCause[b] - hg.byCause[a])[0];
+      const advice = {
+        ignored: "指す前に「相手の直前の手は何を狙っているか」を1回だけ確認しましょう。2秒で足ります。",
+        moved: "動かす先・打つ場所に、相手の駒（特に角・飛・香・桂の遠い利き）が利いていないかを見てから指しましょう。",
+        exposed: "動かす駒が、ほかの駒を守っていないか・大駒の通り道をふさいでいないかを確認しましょう。",
+        tactic: "飛車と角、玉と飛車が同じ筋や斜めに並んだら、両取りを警戒しましょう。",
+      }[top];
+      out.push({
+        title: "駒をタダで取られることが多い",
+        detail: `${hg.games}局で${hg.count}回（${hg.gamesWithHang}局）・一番多い原因: ${HANG_CAUSE_JA[top]}`,
+        advice,
+        train: "tag=hang",
+        severity: (hg.count / hg.games) * 4 + 1,
+      });
+    }
+    // 時間配分(切れ負け)
+    const tm = s.time;
+    if (tm) {
+      const [a40, a80] = tm.at;
+      if (a40.n >= 3 && a40.ok / a40.n < 0.5) {
+        out.push({
+          title: "序盤で時間を使いすぎ",
+          detail: `40手目の残りが目安（${fmtSec(a40.targetMs)}）以上だったのは${a40.n}局中${a40.ok}局・平均 ${fmtSec(a40.avgMs)}`,
+          advice: "定跡の手順ドリルで序盤の手を覚え、40手目までは考えずに指せるようにしましょう。",
+          severity: 2.5 * (1 - a40.ok / a40.n),
+        });
+      } else if (a80.n >= 3 && a80.ok / a80.n < 0.5) {
+        out.push({
+          title: "中盤で時間を使いすぎ",
+          detail: `80手目の残りが目安（${fmtSec(a80.targetMs)}）以上だったのは${a80.n}局中${a80.ok}局・平均 ${fmtSec(a80.avgMs)}`,
+          advice: "候補手を2つに絞って比べたら指す、と決めましょう。終盤に読む時間を残すのが目安です。",
+          severity: 2.5 * (1 - a80.ok / a80.n),
+        });
+      } else if (a80.n >= 3 && a80.avgMs >= tm.limitMs * 0.6) {
+        out.push({
+          title: "時間を余らせている",
+          detail: `80手目の残りが平均 ${fmtSec(a80.avgMs)}（目安は ${fmtSec(a80.targetMs)}）`,
+          advice: "時間は足りています。駒がぶつかってからは、1手ごとに「相手の直前の手の狙い」を確認する2〜3秒を必ず使いましょう。",
+          severity: 1.5,
+        });
+      }
     }
     // ノータイム悪手
     if (s.myMistakes >= 3 && s.fastMistakes / s.myMistakes >= 0.35) {

@@ -1,9 +1,11 @@
 // 成長の記録: 対局ごとの精度の推移と、練習カレンダー。
 import { dateKey, streak, type ActivityLog } from "../db";
+import { hangCount } from "../stats";
 import type { Game } from "../types";
 import { h } from "../ui";
 
-export interface GameMetric { at: number; avgLoss: number; bad: number }
+/** hangs: タダ(駒損)の回数。未判定なら null */
+export interface GameMetric { at: number; avgLoss: number; bad: number; hangs: number | null }
 
 /** 対局ごとの「1手あたりの平均損失(勝率)」と「悪手・疑問手の数」(古い順) */
 export function gameMetrics(games: Game[]): GameMetric[] {
@@ -13,7 +15,7 @@ export function gameMetrics(games: Game[]): GameMetric[] {
       const mine = g.verdicts!.filter((v) => v.side === g.mySide);
       const avgLoss = mine.length ? mine.reduce((a, v) => a + v.lossWin, 0) / mine.length : 0;
       const bad = mine.filter((v) => v.kind === "blunder" || v.kind === "mistake").length;
-      return { at: g.playedAt, avgLoss, bad };
+      return { at: g.playedAt, avgLoss, bad, hangs: hangCount(g) };
     })
     .sort((a, b) => a.at - b.at);
 }
@@ -53,6 +55,12 @@ export function growthCard(games: Game[]): HTMLElement {
     h("div", { class: "small" }, "1局あたりの悪手・疑問手"),
     sparkline(movingAvg(m.map((x) => x.bad), n), (v) => `${v.toFixed(1)}回`),
   );
+  const hg = m.filter((x) => x.hangs != null).map((x) => x.hangs!);
+  if (hg.length >= 3) {
+    card.append(
+      h("div", { class: "small" }, "1局あたりのタダ（駒損）"),
+      sparkline(movingAvg(hg, n), (v) => `${v.toFixed(1)}回`));
+  }
   return card;
 }
 
@@ -67,12 +75,15 @@ export function weeklyCard(games: Game[], log: ActivityLog, now = Date.now()): H
     const loss = m.length ? m.reduce((a, x) => a + x.avgLoss, 0) / m.length : null;
     let days = 0, solved = 0;
     for (let t = from; t < to; t += DAY) { const d = log[dateKey(t)]; if (d) { days++; solved += d.solved; } }
-    return { n: gs.length, wins, losses, loss, days, solved };
+    const judged = m.filter((x) => x.hangs != null);
+    const hangs = judged.length ? judged.reduce((a, x) => a + x.hangs!, 0) : null;
+    return { n: gs.length, wins, losses, loss, days, solved, hangs, judged: judged.length };
   };
   const cur = range(now - 7 * DAY, now + 1);
   const prev = range(now - 14 * DAY, now - 7 * DAY);
   const wr = (r: typeof cur) => (r.wins + r.losses ? `${Math.round((r.wins / (r.wins + r.losses)) * 100)}%` : "-");
   const ls = (r: typeof cur) => (r.loss != null ? `${(r.loss * 100).toFixed(1)}%` : "-");
+  const hg = (r: typeof cur) => (r.hangs != null ? `${r.hangs}回（${r.judged}局）` : "-");
   const better = cur.loss != null && prev.loss != null ? (cur.loss < prev.loss ? "good" : "bad") : "";
   return h("section", { class: "card" },
     h("h2", {}, "今週と先週"),
@@ -82,6 +93,7 @@ export function weeklyCard(games: Game[], log: ActivityLog, now = Date.now()): H
         h("tr", {}, h("td", {}, "対局"), h("td", {}, `${cur.n}局`), h("td", {}, `${prev.n}局`)),
         h("tr", {}, h("td", {}, "勝率"), h("td", {}, wr(cur)), h("td", {}, wr(prev))),
         h("tr", {}, h("td", {}, "1手の損失"), h("td", { class: better }, ls(cur)), h("td", {}, ls(prev))),
+        h("tr", {}, h("td", {}, "タダ（駒損）"), h("td", {}, hg(cur)), h("td", {}, hg(prev))),
         h("tr", {}, h("td", {}, "練習した日"), h("td", {}, `${cur.days}日（${cur.solved}問）`), h("td", {}, `${prev.days}日（${prev.solved}問）`)))),
     h("p", { class: "small muted" }, "「1手の損失」は自分の指し手1手あたり、平均で勝率を何%損したか（低いほど良い）。"));
 }

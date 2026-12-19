@@ -2,9 +2,10 @@
 // API は使わず、ユーザーが自分のClaudeアプリに貼り付ける。
 import { Record, exportBOD } from "tsshogi";
 import { usiToJapanese } from "./analysis";
+import { hangText } from "./hang";
 import { scoreText } from "./score";
 import { PHASE_JA } from "./stats";
-import type { Phase, Score, Side } from "./types";
+import type { Hang, Phase, Score, Side } from "./types";
 import { h, toast } from "./ui";
 
 export interface ExplainInput {
@@ -24,6 +25,7 @@ export interface ExplainInput {
   myRating?: string;
   missedMate?: boolean;
   allowedMate?: boolean;
+  hang?: Hang | null; // 実戦の手で駒をタダで取られた(駒損した)
   /** 相手の悪手のとき: 次に自分が指すべき手順(悪手の後の局面から) */
   punishPv?: string[];
   punishScore?: Score; // 自分から見た評価
@@ -82,6 +84,7 @@ export function buildPrompt(x: ExplainInput): string {
   }
   if (x.missedMate) lines.push("※ この局面には詰みがありましたが、実戦では見逃しました。");
   if (x.allowedMate) lines.push("※ 実戦の手で、相手に詰みが生じました（頓死）。");
+  if (x.hang && x.mine) lines.push(`※ 実戦の手で駒を損しました: ${hangText(x.hang)}`);
   lines.push("");
   lines.push("【お願い】");
   if (x.mine) {
@@ -92,6 +95,7 @@ export function buildPrompt(x: ExplainInput): string {
       lines.push("1. 実戦の手の何がまずかったのか（相手のどんな狙いが通ってしまうか）を具体的に");
       lines.push("2. 最善手の意味と、その後どういう方針で指せばよいか");
       if (x.yourUsi) lines.push("※ 練習で私が指した手が良くない理由も、AIの読みをもとに説明してください");
+      if (x.hang) lines.push("※ 指す前に何を確認すれば、この駒損に気づけたかも教えてください");
     }
     lines.push("3. 似た局面で使える考え方・手筋・格言を1つ");
   } else {

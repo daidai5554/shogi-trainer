@@ -5,6 +5,7 @@ import { recordOf } from "./kifu";
 import { negate, winRate } from "./score";
 import { detectStrategy } from "./strategy";
 import { furibishaCandidates } from "./furibisha";
+import { detectHang } from "./hang";
 import type { Game, MoveVerdict, PVLine, Phase, PlyAnalysis, Problem, ProblemKind, ProblemTag, Side } from "./types";
 import type { SearchResult } from "./engine";
 
@@ -138,12 +139,22 @@ export function judgeMoves(game: Game, record: Record = recordOf(game)): MoveVer
     }
     if (allowedMate && !hopeless) kind = "blunder";
 
+    // タダ(駒損): 悪手・疑問手のうち、相手の最善の応手で駒を損する手
+    let hang: MoveVerdict["hang"] = null;
+    if (kind === "blunder" || kind === "mistake") {
+      record.goto(ply - 1);
+      hang = detectHang(record.position.clone(), usi, after.lines[0].pv, base.pv[0]);
+      // 同じ駒への同じ狙いを続けて見落としたときは、2回目以降を「続き」とする
+      const prev = out.find((x) => x.ply === ply - 2)?.hang;
+      if (hang && prev && hang.cause !== "moved" && prev.square === hang.square && prev.piece === hang.piece) hang.repeat = true;
+    }
+
     const node = nodes[ply];
     const limit = game.timeLimitMs;
     const remainingMs = limit != null && node ? limit - (node.totalElapsedMs - node.elapsedMs) : null;
     const inMate = sBefore.kind === "mate" || sAfter.kind === "mate";
     out.push({
-      ply, side, usi, lossWin: loss, kind, missedMate, allowedMate,
+      ply, side, usi, lossWin: loss, kind, missedMate, allowedMate, hang,
       phase: phaseOf(record, ply, inMate),
       elapsedMs: node?.elapsedMs ?? 0,
       remainingMs,
@@ -187,11 +198,19 @@ export async function buildProblems(game: Game, search: SearchFn, nodes: number,
       const s = r.lines[0]?.score;
       return !!s && bestWr - winRate(s) <= 0.04;
     };
-    // 既存の問題は学習履歴を残したまま、種類だけ最新の判定にする(正解が候補から外れた問題は作り直す)
+    const tags: ProblemTag[] = [];
+    if (v.kind === "blunder") tags.push("blunder");
+    else if (v.kind === "mistake") tags.push("mistake");
+    if (v.missedMate) tags.push("missedMate");
+    if (v.allowedMate) tags.push("allowedMate");
+    if (v.hang) tags.push("hang");
+    const hang = v.hang ?? undefined;
+
+    // 既存の問題は学習履歴を残したまま、種類とタグだけ最新の判定にする(正解が候補から外れた問題は作り直す)
     if (prev && !(cands && prev.answers.some((a) => !cands.includes(a)))) {
       onProgress?.(++done, targets.length);
       if (await playedIsFine(winRate(prev.bestScore))) continue;
-      out.push({ ...prev, kind });
+      out.push({ ...prev, kind, tags, hang });
       continue;
     }
 
@@ -212,12 +231,6 @@ export async function buildProblems(game: Game, search: SearchFn, nodes: number,
     const target = best.score.kind === "mate" && best.score.win ? best.score.v : 8;
     best.pv = await extendPv(search, positionArg(game, record, v.ply), best.pv, Math.min(target, 15));
 
-    const tags: ProblemTag[] = [];
-    if (v.kind === "blunder") tags.push("blunder");
-    else if (v.kind === "mistake") tags.push("mistake");
-    if (v.missedMate) tags.push("missedMate");
-    if (v.allowedMate) tags.push("allowedMate");
-
     record.goto(v.ply - 1);
     const after = game.analysis[v.ply];
     const now = Date.now();
@@ -226,7 +239,7 @@ export async function buildProblems(game: Game, search: SearchFn, nodes: number,
       : { due: now, intervalDays: 0, ease: 2.5, reps: 0, lapses: 0, lastResult: null, history: [], createdAt: now };
     out.push({
       id, gameId: game.id, ply: v.ply,
-      kind,
+      kind, hang,
       note: cands ? "振り飛車の方針での最善手を正解にしています（飛車先の歩を突く手や、飛車の通り道をふさぐ手は除外）。" : undefined,
       sfen: record.position.sfen,
       side: v.side,
@@ -246,7 +259,8 @@ export async function buildProblems(game: Game, search: SearchFn, nodes: number,
 }
 
 export const BOOK_MAX_PLY = 40;
-export const PROBLEMS_VERSION = 9;
+/** 10: タダ(駒損)の判定を追加 */
+export const PROBLEMS_VERSION = 10;
 /** 振り飛車党の候補手の絞り込み方の版(上がったら style を調べ直す) */
 export const STYLE_VERSION = 2;
 

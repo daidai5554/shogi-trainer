@@ -39,8 +39,8 @@ export function buildDailySet(all: Problem[], now = Date.now(), extra = false, s
     // 今日すでに2回解いた問題は出さない
     const ofKind = all.filter((p) => problemKind(p) === k && canShowToday(p, now));
     const due = ofKind.filter((p) => p.due <= now);
-    // 弱点の局面(focus)の問題を優先
-    const pri = (p: Problem) => (focus && p.phase === focus ? 0 : 1);
+    // タダ(駒損)の問題 → 弱点の局面(focus)の問題 の順に優先
+    const pri = (p: Problem) => (p.tags.includes("hang") ? 0 : focus && p.phase === focus ? 1 : 2);
     const reviews = due.filter((p) => !isNew(p)).sort((a, b) => pri(a) - pri(b) || a.due - b.due);
     const newLeft = Math.max(0, NEW_PER_DAY[k] - introducedToday(k));
     // 新しい問題は損の大きいもの(=大事なもの)から
