@@ -3,3 +3,6 @@ dist
 public/engine
 samples
 .claude
+
+# スマホから持ってきたバックアップ(対局データ)
+shogi-trainer-*.json
