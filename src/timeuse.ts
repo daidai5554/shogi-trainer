@@ -7,6 +7,9 @@ import type { Game } from "./types";
 /** 残り時間の目安(持ち時間に対する割合)。10分切れ負けなら 40手目で8分・80手目で3分 */
 export const TIME_TARGETS = [{ ply: 40, frac: 0.8 }, { ply: 80, frac: 0.3 }] as const;
 
+/** 負けた対局で、持ち時間のこの割合以上を残していたら「時間を残して負けた」と数える */
+export const LEFT_OVER = 0.3;
+
 export interface TimeMark { ply: number; remainingMs: number; targetMs: number; ok: boolean }
 
 export interface TimeUse {
@@ -62,11 +65,8 @@ export function timeComment(t: TimeUse, game: Game): { text: string; good: boole
   if (m40 && !m40.ok) return { good: false, text: "序盤で時間を使いすぎです。40手目までは定跡どおりの手を考えずに指して、時間を残しましょう。" };
   if (m80 && !m80.ok) return { good: false, text: "中盤で時間を使いすぎです。80手目で目安を下回ると、終盤で読む時間が足りなくなります。" };
   if (t.timeout) return { good: false, text: "時間切れで負けました。終盤は「安全な手を速く」を優先しましょう。" };
-  if (m80 && m80.remainingMs >= t.limitMs * 0.6) {
-    return { good: false, text: "時間をかなり余らせています。駒がぶつかってからは、1手ごとに「相手の狙い」を確認する2〜3秒を使えます。" };
-  }
-  if (game.result === "lose" && t.finalRemainingMs >= t.limitMs * 0.3) {
-    return { good: false, text: "時間をたくさん残して負けました。駒がぶつかった直後など、勝負どころでもう少し時間を使えます。" };
+  if (game.result === "lose" && t.finalRemainingMs >= t.limitMs * LEFT_OVER) {
+    return { good: false, text: "時間を残して負けました。時間は足りているので、課題は速さではなく、指す前の確認の中身です。" };
   }
   return { good: true, text: "時間配分は目安どおりです。" };
 }
@@ -76,6 +76,9 @@ export interface TimeSummary {
   games: number;
   at: { ply: number; targetMs: number; n: number; ok: number; avgMs: number }[];
   timeouts: number;
+  /** 負けた対局の数と、そのうち時間を残して(持ち時間の3割以上)負けた数 */
+  lost: number;
+  lostWithTime: number;
   /** 80手目の残り時間が目安以上だった対局・下回った対局の成績 */
   enough: { wins: number; losses: number };
   short: { wins: number; losses: number };
@@ -91,7 +94,7 @@ export function timeSummary(games: Game[], max = 30): TimeSummary | null {
   const s: TimeSummary = {
     limitMs: limit, games: 0,
     at: TIME_TARGETS.map((t) => ({ ply: t.ply, targetMs: limit * t.frac, n: 0, ok: 0, avgMs: 0 })),
-    timeouts: 0, enough: { wins: 0, losses: 0 }, short: { wins: 0, losses: 0 },
+    timeouts: 0, lost: 0, lostWithTime: 0, enough: { wins: 0, losses: 0 }, short: { wins: 0, losses: 0 },
   };
   for (const g of recent) {
     let t: TimeUse | null = null;
@@ -99,6 +102,10 @@ export function timeSummary(games: Game[], max = 30): TimeSummary | null {
     if (!t) continue;
     s.games++;
     if (t.timeout) s.timeouts++;
+    if (g.result === "lose") {
+      s.lost++;
+      if (t.finalRemainingMs >= limit * LEFT_OVER) s.lostWithTime++;
+    }
     for (const m of t.marks) {
       const a = s.at.find((x) => x.ply === m.ply)!;
       a.n++;

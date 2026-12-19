@@ -49,6 +49,52 @@ function hangCard(s: Stats, problems: Problem[]): HTMLElement {
   return card;
 }
 
+/** 勝負どころ: 手数ごとの悪手の割合・60手目の形勢・勝勢からの勝ち切り */
+function turningCard(s: Stats): HTMLElement | "" {
+  const t = s.turning;
+  const total = t.bands.reduce((a, b) => a + b.moves, 0);
+  if (!total) return "";
+  const rate = (b: { moves: number; bad: number }) => (b.moves ? b.bad / b.moves : 0);
+  const maxRate = Math.max(...t.bands.map(rate), 0.01);
+  const rec = (r: { wins: number; losses: number }) => (r.wins + r.losses ? `${r.wins}勝${r.losses}敗（${pct(r.wins / (r.wins + r.losses))}）` : "-");
+  const n60 = t.at60.ahead.wins + t.at60.ahead.losses + t.at60.even.wins + t.at60.even.losses + t.at60.behind.wins + t.at60.behind.losses;
+  const blk = (b: { n: number; hit: number }) => `${b.hit}/${b.n}局`;
+  // 不利な対局は少ないほど良い・勝ち切りは多いほど良い
+  const trend = (r: { n: number; hit: number } | null, b: { n: number; hit: number } | null, lowerIsBetter: boolean) => {
+    if (!r || !b) return "";
+    const d = r.hit / r.n - b.hit / b.n;
+    return d === 0 ? "" : (d < 0) === lowerIsBetter ? "good" : "bad";
+  };
+  const nConv = t.conv.wins + t.conv.losses;
+  return h("section", { class: "card" },
+    h("h2", {}, "勝負どころ"),
+    h("div", { class: "small muted" }, "手数ごとの、自分の手に占める悪手・疑問手の割合"),
+    ...t.bands.filter((b) => b.moves).map((b) => h("div", { class: "bar-row" },
+      h("span", { class: "bar-label band" }, b.label),
+      bar(rate(b), maxRate, rate(b) >= 0.12 ? "end" : ""),
+      h("span", { class: "bar-value" }, pct(rate(b))))),
+    ...(n60 ? [
+      h("div", { class: "small muted", style: "margin-top:10px" }, "60手目の形勢と、その対局の成績"),
+      h("div", { class: "kv" }, h("span", {}, "有利（勝率60%以上）"), h("span", {}, rec(t.at60.ahead))),
+      h("div", { class: "kv" }, h("span", {}, "互角"), h("span", {}, rec(t.at60.even))),
+      h("div", { class: "kv" }, h("span", {}, "不利（勝率40%以下）"), h("b", {}, rec(t.at60.behind))),
+      t.drop40to60 != null ? h("div", { class: "kv" }, h("span", {}, "40手目→60手目の勝率の変化（平均）"),
+        h("b", { class: t.drop40to60 < 0 ? "bad" : "good" }, `${t.drop40to60 < 0 ? "−" : "+"}${Math.round(Math.abs(t.drop40to60) * 100)}%`)) : "",
+      t.behindRecent ? h("div", { class: "kv" }, h("span", {}, `60手目で不利だった対局（直近${t.behindRecent.n}局）`),
+        h("b", { class: trend(t.behindRecent, t.behindBefore, true) }, blk(t.behindRecent))) : "",
+      t.behindBefore ? h("div", { class: "kv" }, h("span", {}, `その前の${t.behindBefore.n}局`), h("span", {}, blk(t.behindBefore))) : "",
+    ] : []),
+    ...(nConv ? [
+      h("div", { class: "small muted", style: "margin-top:10px" }, "一度でも勝勢（勝率85%以上）になった対局"),
+      h("div", { class: "kv" }, h("span", {}, "成績"), h("b", {}, rec(t.conv))),
+      t.convRecent ? h("div", { class: "kv" }, h("span", {}, `勝ち切れた対局（直近${t.convRecent.n}局）`),
+        h("b", { class: trend(t.convRecent, t.convBefore, false) }, blk(t.convRecent))) : "",
+      t.convBefore ? h("div", { class: "kv" }, h("span", {}, `その前の${t.convBefore.n}局`), h("span", {}, blk(t.convBefore))) : "",
+    ] : []),
+    h("p", { class: "small muted" }, "「60手目で不利だった対局」が減り、「勝ち切れた対局」が増えていけば上達しています。逆転された局面は、下の「勝ち切り練習」で指し直せます。"),
+  );
+}
+
 /** 切れ負けの時間配分: 40手目・80手目の残り時間を目安と比べる */
 function timeCard(s: Stats): HTMLElement | "" {
   const t = s.time;
@@ -63,7 +109,12 @@ function timeCard(s: Stats): HTMLElement | "" {
     h("div", { class: "kv" }, h("span", {}, "80手目で目安以上だった対局"), h("span", {}, rec(t.enough))),
     h("div", { class: "kv" }, h("span", {}, "80手目で目安を下回った対局"), h("span", {}, rec(t.short))),
     h("div", { class: "kv" }, h("span", {}, "時間切れ負け"), h("span", {}, `${t.timeouts}局`)),
-    h("p", { class: "small muted" }, "1局ごとの時間の使い方は、対局画面の「時間の使い方」で見られます。"),
+    t.lost ? h("div", { class: "kv" }, h("span", {}, "持ち時間の3割以上を残して負けた対局"), h("span", {}, `${t.lostWithTime}/${t.lost}局`)) : "",
+    ...(s.think.some((x) => x.moves) ? [
+      h("div", { class: "small muted", style: "margin-top:10px" }, "41手目以降の、考えた時間ごとの悪手・疑問手の割合"),
+      ...s.think.filter((x) => x.moves).map((x) => h("div", { class: "kv" }, h("span", {}, x.label), h("span", {}, `${pct(x.bad / x.moves)}（${x.bad}/${x.moves}手）`))),
+    ] : []),
+    h("p", { class: "small muted" }, "長く考えた手ほど悪手が多いときは、時間ではなく「何を確認するか」が課題です。1局ごとの時間の使い方は、対局画面の「時間の使い方」で見られます。"),
   );
 }
 
@@ -110,6 +161,7 @@ async function draw(root: HTMLElement) {
           w.train ? h("a", { class: "btn small", href: `#/train?${w.train}` }, "この弱点を練習") : "")))
         : h("p", { class: "small muted" }, s.analyzedGames < 3 ? "解析済みの対局が増えると、弱点がはっきり見えてきます（目安: 5局以上）。" : "目立った弱点はありません。この調子で続けましょう。"),
     ),
+    turningCard(s),
     hangCard(s, problems),
     timeCard(s),
     weeklyCard(games, activity),

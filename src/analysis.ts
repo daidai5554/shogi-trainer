@@ -127,7 +127,8 @@ export function judgeMoves(game: Game, record: Record = recordOf(game)): MoveVer
     let loss = isBest ? 0 : Math.max(0, wrB - wrA);
 
     const missedMate = !isBest && sBefore.kind === "mate" && sBefore.win && sBefore.v <= 11 && !(sAfter.kind === "mate" && sAfter.win);
-    const allowedMate = sAfter.kind === "mate" && !sAfter.win && !(sBefore.kind === "mate" && !sBefore.win);
+    // 頓死: まだ勝負になっていた局面(勝率30%以上)から、詰まされる形にした手。負けが決まった後の詰みは数えない
+    const allowedMate = sAfter.kind === "mate" && !sAfter.win && !(sBefore.kind === "mate" && !sBefore.win) && wrB >= TONSHI_MIN_WIN;
 
     let kind: MoveVerdict["kind"] = null;
     const hopeless = wrB < 0.03;
@@ -259,8 +260,10 @@ export async function buildProblems(game: Game, search: SearchFn, nodes: number,
 }
 
 export const BOOK_MAX_PLY = 40;
-/** 10: タダ(駒損)の判定を追加 */
-export const PROBLEMS_VERSION = 10;
+/** 10: タダ(駒損)の判定を追加 / 11: 頓死は負けが決まる前の局面だけ数える */
+export const PROBLEMS_VERSION = 11;
+/** これ以上の勝率があった局面からの詰まされだけを「頓死」と数える */
+export const TONSHI_MIN_WIN = 0.3;
 /** 振り飛車党の候補手の絞り込み方の版(上がったら style を調べ直す) */
 export const STYLE_VERSION = 2;
 

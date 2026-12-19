@@ -2,6 +2,7 @@
 import { HANG_CAUSE_JA } from "./hang";
 import { isMastered } from "./srs";
 import { timeSummary, type TimeSummary } from "./timeuse";
+import { turningSummary, type TurningSummary } from "./turning";
 import type { Game, Hang, Phase, Problem } from "./types";
 import { fmtSec } from "./ui";
 
@@ -27,6 +28,9 @@ export interface Stats {
   accuracy: number | null; // 直近の正答率
   hang: HangSummary;
   time: TimeSummary | null;
+  turning: TurningSummary;
+  /** 駒がぶつかってから(41手目以降)の、考慮時間ごとの悪手・疑問手の割合 */
+  think: { label: string; moves: number; bad: number }[];
 }
 
 /** タダ(駒のただ取られ・駒損)の集計。判定済みの対局だけを数える */
@@ -92,7 +96,8 @@ export function computeStats(games: Game[], problems: Problem[], now = Date.now(
     avgLossByPhase: { opening: 0, middle: 0, end: 0 },
     problems: problems.length, mastered: problems.filter(isMastered).length,
     due: problems.filter((p) => p.due <= now).length, accuracy: null,
-    hang: hangSummary(games), time: timeSummary(games),
+    hang: hangSummary(games), time: timeSummary(games), turning: turningSummary(games),
+    think: [{ label: "5秒以内", moves: 0, bad: 0 }, { label: "6〜15秒", moves: 0, bad: 0 }, { label: "16秒以上", moves: 0, bad: 0 }],
   };
   const labels = new Map<string, { rec: Record3; mistakes: number; analyzed: number }>();
   const lossSum = { opening: 0, middle: 0, end: 0 };
@@ -114,6 +119,11 @@ export function computeStats(games: Game[], problems: Problem[], now = Date.now(
       lossSum[v.phase] += v.lossWin;
       lossN[v.phase]++;
       const bad = v.kind === "blunder" || v.kind === "mistake";
+      if (v.ply > 40 && g.timeLimitMs != null) {
+        const t = s.think[v.elapsedMs <= 5000 ? 0 : v.elapsedMs <= 15_000 ? 1 : 2];
+        t.moves++;
+        if (bad) t.bad++;
+      }
       if (v.remainingMs != null && v.remainingMs < 60_000) s.timeTroubleMoves++;
       if (v.missedMate) s.missedMates++;
       if (v.allowedMate) s.allowedMates++;
@@ -174,7 +184,8 @@ export function findWeaknesses(s: Stats): Weakness[] {
         detail: `${l.rec.wins}勝${l.rec.losses}敗（勝率${Math.round(w * 100)}%、全体は${Math.round(overall * 100)}%）`,
         advice: "この戦型の対局から作った問題を重点的に解き、負けた対局を棋譜画面で見直しましょう。",
         train: `opening=${encodeURIComponent(l.label)}`,
-        severity: (overall - w) * 10 * Math.min(1, l.rec.games / 4) + 1,
+        // 局数が少ない戦型は、たまたまの連敗かもしれないので軽く扱う(8局で満額)
+        severity: (overall - w) * 10 * Math.min(1, l.rec.games / 8) + 1,
       });
     }
   }
@@ -205,7 +216,7 @@ export function findWeaknesses(s: Stats): Weakness[] {
         ignored: "指す前に「相手の直前の手は何を狙っているか」を1回だけ確認しましょう。2秒で足ります。",
         moved: "動かす先・打つ場所に、相手の駒（特に角・飛・香・桂の遠い利き）が利いていないかを見てから指しましょう。",
         exposed: "動かす駒が、ほかの駒を守っていないか・大駒の通り道をふさいでいないかを確認しましょう。",
-        tactic: "飛車と角、玉と飛車が同じ筋や斜めに並んだら、両取りを警戒しましょう。",
+        tactic: "指す手を決めたら、指す前に「この手のあと、相手の一番厳しい手は何か（王手・駒取り・両取り）」を1回確かめましょう。",
       }[top];
       out.push({
         title: "駒をタダで取られることが多い",
@@ -213,6 +224,29 @@ export function findWeaknesses(s: Stats): Weakness[] {
         advice,
         train: "tag=hang",
         severity: (hg.count / hg.games) * 4 + 1,
+      });
+    }
+    // 勝負どころ: 60手目で不利になっている・勝勢から逆転されている
+    const tn = s.turning;
+    const n60 = (["ahead", "even", "behind"] as const).reduce((a, k) => a + tn.at60[k].wins + tn.at60[k].losses, 0);
+    const b60 = tn.at60.behind.wins + tn.at60.behind.losses;
+    if (n60 >= 6 && b60 / n60 >= 0.4) {
+      out.push({
+        title: "41〜60手目で形勢を崩している",
+        detail: `60手目で不利だった対局が${n60}局中${b60}局（その対局は${tn.at60.behind.wins}勝${tn.at60.behind.losses}敗）`
+          + (tn.drop40to60 != null && tn.drop40to60 < 0 ? `・40→60手目で勝率が平均${Math.round(-tn.drop40to60 * 100)}%低下` : ""),
+        advice: "駒がぶつかった直後が勝負どころです。指す前に「この手のあと、相手の一番厳しい手は何か（王手・駒取り・両取り）」を確かめましょう。中盤の問題とタダの問題が効きます。",
+        train: "phase=middle",
+        severity: 3 + (b60 / n60) * 2,
+      });
+    }
+    const nConv = tn.conv.wins + tn.conv.losses;
+    if (nConv >= 5 && tn.conv.wins / nConv < 0.8) {
+      out.push({
+        title: "勝勢からの逆転負けが多い",
+        detail: `勝率85%以上になった${nConv}局で${tn.conv.wins}勝${tn.conv.losses}敗`,
+        advice: "勝勢になったら攻め急がず、相手の狙いを消す手を優先しましょう。分析タブの「勝ち切り練習」で、逆転された局面をAIと指し直せます。",
+        severity: 3,
       });
     }
     // 時間配分(切れ負け)
@@ -233,11 +267,11 @@ export function findWeaknesses(s: Stats): Weakness[] {
           advice: "候補手を2つに絞って比べたら指す、と決めましょう。終盤に読む時間を残すのが目安です。",
           severity: 2.5 * (1 - a80.ok / a80.n),
         });
-      } else if (a80.n >= 3 && a80.avgMs >= tm.limitMs * 0.6) {
+      } else if (tm.lost >= 3 && tm.lostWithTime / tm.lost >= 0.4) {
         out.push({
-          title: "時間を余らせている",
-          detail: `80手目の残りが平均 ${fmtSec(a80.avgMs)}（目安は ${fmtSec(a80.targetMs)}）`,
-          advice: "時間は足りています。駒がぶつかってからは、1手ごとに「相手の直前の手の狙い」を確認する2〜3秒を必ず使いましょう。",
+          title: "時間を残して負けている",
+          detail: `負けた${tm.lost}局のうち${tm.lostWithTime}局で、持ち時間の3割以上を残して終局`,
+          advice: "時間は足りています。課題は速さではなく確認の中身です。指す前に「この手のあと、相手の一番厳しい手は何か（王手・駒取り・両取り）」を確かめましょう。",
           severity: 1.5,
         });
       }
@@ -271,7 +305,7 @@ export function findWeaknesses(s: Stats): Weakness[] {
     }
     if (s.allowedMates > 0) {
       out.push({
-        title: "頓死（受け間違いで詰まされる）がある",
+        title: "頓死（勝負になっていた局面から詰まされる）がある",
         detail: `${s.analyzedGames}局で${s.allowedMates}回`,
         advice: "王手を受けるときは「逃げる・合駒・取る」の全てを比べ、玉の逃げ道を広げる方向を優先しましょう。",
         train: "tag=allowedMate",

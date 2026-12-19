@@ -428,3 +428,4 @@ h3 { font-size: 0.95rem; margin: 14px 0 4px; }
 .time-graph .tmark.ok { fill: var(--good); }
 .time-graph .tmark.ng { fill: var(--bad); }
 .time-graph .graph-label { display: flex; justify-content: space-between; font-size: 0.72rem; color: var(--muted); margin-top: 2px; }
+.bar-label.band { width: 5.2em; flex: none; font-size: 0.82rem; }
